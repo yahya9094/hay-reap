@@ -19,54 +19,52 @@ import java.util.Queue;
 import java.util.Set;
 
 /**
- * ماد برداشت سریع یونجه (Hay Veinminer) برای ماینکرفت 26.3 (فابریک)
- * با شکستن یک بلاک یونجه با هر نوع هو (Hoe)، تمام یونجه‌های متصل به آن نیز جمع‌آوری می‌شوند.
+ * ماد Hay Reap - برداشت زنجیره‌ای تمام بلوک‌های یونجه (Hay Bale) متصل به هم با هر نوع هو (نسخه 26.3 فابریک)
  */
 public class ExampleMod implements ModInitializer {
 
-    // حداکثر تعداد بلاک یونجه‌ای که در یک حرکت کنده می‌شود (برای جلوگیری از لگ)
     private static final int MAX_HARVEST_BLOCKS = 128;
 
     @Override
     public void onInitialize() {
-        // ثبت رویداد پس از شکسته شدن بلاک توسط بازیکن
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
-            // اجرا فقط در سمت سرور و اطمینان از معتبر بودن بازیکن
+            // ۱. اجرا فقط در سمت سرور و بررسی معتبر بودن بازیکن
             if (level.isClientSide() || player == null) {
                 return;
             }
 
-            // بررسی اینکه بلاک شکسته شده یونجه باشد و بازیکن دکمه Shift را نگرفته باشد
-            if (!state.is(Blocks.HAY_BLOCK) || player.isShiftKeyDown()) {
+            // ۲. بررسی اینکه بلوک کنده‌شده یونجه (Hay Bale) باشد
+            if (!state.is(Blocks.HAY_BLOCK)) {
                 return;
             }
 
-            // بررسی اینکه ابزار دست اصلی بازیکن یکی از انواع هو (Hoe) باشد
+            // ۳. اگر بازیکن دکمه Shift را نگه دارد، فقط همان یک بلوک عادی کنده می‌شود
+            if (player.isShiftKeyDown()) {
+                return;
+            }
+
+            // ۴. بررسی اینکه بازیکن هر نوع «هو» (Hoe) در دست اصلی داشته باشد
             ItemStack heldTool = player.getMainHandItem();
             if (!heldTool.is(ItemTags.HOES)) {
                 return;
             }
 
-            // شروع جست‌وجو و برداشتن تمام یونجه‌های متصل
+            // ۵. شروع برداشت زنجیره‌ای تمام یونجه‌های متصل
             harvestConnectedHay(level, player, pos, heldTool);
         });
     }
 
-    /**
-     * پیدا کردن و شکستن زنجیره‌ای تمام بلاک‌های یونجه متصل به نقطه شروع با الگوریتم BFS
-     */
     private static void harvestConnectedHay(Level level, Player player, BlockPos startPos, ItemStack tool) {
         Queue<BlockPos> queue = new ArrayDeque<>();
         Set<BlockPos> visited = new HashSet<>();
 
-        // ثبت نقطه شروع و اضافه کردن همسایه‌های آن به صف بررسی
         visited.add(startPos);
-        enqueueAdjacentHay(level, startPos, queue, visited);
+        enqueueAdjacentHay(level, player, startPos, queue, visited);
 
         int brokenCount = 0;
 
         while (!queue.isEmpty() && brokenCount < MAX_HARVEST_BLOCKS) {
-            // در حالت بقا (Survival)، اگر هو شکست یا از دست بازیکن خارج شد، عملیات متوقف شود
+            // اگر در حالت Survival دوام هو تمام شد و شکست، عملیات متوقف شود
             if (!player.isCreative() && (tool.isEmpty() || !tool.is(ItemTags.HOES))) {
                 break;
             }
@@ -74,30 +72,24 @@ public class ExampleMod implements ModInitializer {
             BlockPos currentPos = queue.poll();
             BlockState currentState = level.getBlockState(currentPos);
 
-            // اطمینان مجدد از اینکه بلاک فعلی هنوز یونجه است
             if (!currentState.is(Blocks.HAY_BLOCK)) {
                 continue;
             }
 
-            // انداختن آیتم یونجه و کم کردن یک واحد از دوام ابزار در حالت غیر کریتیو
             if (!player.isCreative()) {
                 Block.dropResources(currentState, level, currentPos, level.getBlockEntity(currentPos), player, tool);
                 tool.hurtAndBreak(1, player, EquipmentSlot.MAINHAND);
             }
 
-            // حذف بلاک و پخش صدا و ذرات شکستن بلاک
             level.removeBlock(currentPos, false);
             level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, currentPos, Block.getId(currentState));
 
             brokenCount++;
-            enqueueAdjacentHay(level, currentPos, queue, visited);
+            enqueueAdjacentHay(level, player, currentPos, queue, visited);
         }
     }
 
-    /**
-     * بررسی تمام ۲۶ جهت اطراف یک بلاک (مکعب ۳×۳×۳) و افزودن یونجه‌های جدید به صف
-     */
-    private static void enqueueAdjacentHay(Level level, BlockPos center, Queue<BlockPos> queue, Set<BlockPos> visited) {
+    private static void enqueueAdjacentHay(Level level, Player player, BlockPos center, Queue<BlockPos> queue, Set<BlockPos> visited) {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -107,7 +99,9 @@ public class ExampleMod implements ModInitializer {
 
                     BlockPos neighborPos = center.offset(dx, dy, dz);
 
-                    if (!visited.contains(neighborPos) && level.getBlockState(neighborPos).is(Blocks.HAY_BLOCK)) {
+                    if (!visited.contains(neighborPos)
+                            && level.mayInteract(player, neighborPos)
+                            && level.getBlockState(neighborPos).is(Blocks.HAY_BLOCK)) {
                         visited.add(neighborPos);
                         queue.add(neighborPos);
                     }
