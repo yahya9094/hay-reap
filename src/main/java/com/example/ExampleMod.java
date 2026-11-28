@@ -2,8 +2,10 @@ package com.example;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
@@ -17,8 +19,13 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.block.state.BlockState;
 
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.HashSet;
+import java.util.Properties;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
@@ -29,6 +36,7 @@ import java.util.UUID;
 public class ExampleMod implements ModInitializer {
 
     private static final int MAX_HARVEST_BLOCKS = 128;
+    private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("hayreap.properties");
     private static volatile boolean modEnabled = true;
 
     // جلوگیری از حلقه بی‌نهایت هنگام شکستن زنجیره‌ای یونجه‌ها
@@ -36,21 +44,29 @@ public class ExampleMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        loadConfig();
+
+        // همگام‌سازی مجدد تنظیمات هنگام ورود به دنیا (در صورت تغییر در منوی اصلی بازی یا My Mod)
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> loadConfig());
+
         // دستور /hayreap در چت برای اطمینان از فعال بودن ماد و روشن/خاموش کردن آن
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(Commands.literal("hayreap")
                     .then(Commands.literal("on").executes(ctx -> {
                         modEnabled = true;
+                        saveConfig();
                         ctx.getSource().sendSuccess(() -> Component.literal("ماد Hay Reap روشن شد.").withStyle(ChatFormatting.GREEN), false);
                         return 1;
                     }))
                     .then(Commands.literal("off").executes(ctx -> {
                         modEnabled = false;
+                        saveConfig();
                         ctx.getSource().sendSuccess(() -> Component.literal("ماد Hay Reap خاموش شد.").withStyle(ChatFormatting.RED), false);
                         return 1;
                     }))
                     .executes(ctx -> {
                         modEnabled = !modEnabled;
+                        saveConfig();
                         ctx.getSource().sendSuccess(() -> Component.literal(modEnabled ? "ماد Hay Reap روشن است." : "ماد Hay Reap خاموش شد.")
                                 .withStyle(modEnabled ? ChatFormatting.GREEN : ChatFormatting.RED), false);
                         return 1;
@@ -145,6 +161,33 @@ public class ExampleMod implements ModInitializer {
                     }
                 }
             }
+        }
+    }
+
+    private static void loadConfig() {
+        try {
+            if (Files.exists(CONFIG_PATH)) {
+                Properties props = new Properties();
+                try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
+                    props.load(in);
+                }
+                modEnabled = Boolean.parseBoolean(props.getProperty("enabled", "true"));
+            } else {
+                saveConfig();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void saveConfig() {
+        try {
+            Files.createDirectories(CONFIG_PATH.getParent());
+            Properties props = new Properties();
+            props.setProperty("enabled", Boolean.toString(modEnabled));
+            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
+                props.store(out, "Hay Reap Configuration");
+            }
+        } catch (Exception ignored) {
         }
     }
 }
