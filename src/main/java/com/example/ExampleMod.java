@@ -1,11 +1,15 @@
 package com.example;
 
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.ItemTags;
-import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -17,6 +21,7 @@ import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Queue;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * ماد Hay Reap - برداشت زنجیره‌ای تمام بلوک‌های یونجه (Hay Bale) متصل به هم با هر نوع هو (نسخه 26.3 فابریک)
@@ -24,37 +29,74 @@ import java.util.Set;
 public class ExampleMod implements ModInitializer {
 
     private static final int MAX_HARVEST_BLOCKS = 128;
+    private static volatile boolean modEnabled = true;
+
+    // جلوگیری از حلقه بی‌نهایت هنگام شکستن زنجیره‌ای یونجه‌ها
+    private static final Set<UUID> ACTIVE_HARVESTERS = new HashSet<>();
 
     @Override
     public void onInitialize() {
+        // دستور /hayreap در چت برای اطمینان از فعال بودن ماد و روشن/خاموش کردن آن
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
+            dispatcher.register(Commands.literal("hayreap")
+                    .then(Commands.literal("on").executes(ctx -> {
+                        modEnabled = true;
+                        ctx.getSource().sendSuccess(() -> Component.literal("ماد Hay Reap روشن شد.").withStyle(ChatFormatting.GREEN), false);
+                        return 1;
+                    }))
+                    .then(Commands.literal("off").executes(ctx -> {
+                        modEnabled = false;
+                        ctx.getSource().sendSuccess(() -> Component.literal("ماد Hay Reap خاموش شد.").withStyle(ChatFormatting.RED), false);
+                        return 1;
+                    }))
+                    .executes(ctx -> {
+                        modEnabled = !modEnabled;
+                        ctx.getSource().sendSuccess(() -> Component.literal(modEnabled ? "ماد Hay Reap روشن است." : "ماد Hay Reap خاموش شد.")
+                                .withStyle(modEnabled ? ChatFormatting.GREEN : ChatFormatting.RED), false);
+                        return 1;
+                    }));
+        });
+
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
-            // ۱. اجرا فقط در سمت سرور و بررسی معتبر بودن بازیکن
-            if (level.isClientSide() || player == null) {
+            if (level.isClientSide() || !(player instanceof ServerPlayer serverPlayer) || !modEnabled) {
                 return;
             }
 
-            // ۲. بررسی اینکه بلوک کنده‌شده یونجه (Hay Bale) باشد
+            UUID playerId = serverPlayer.getUUID();
+            if (ACTIVE_HARVESTERS.contains(playerId)) {
+                return;
+            }
+
+            // بررسی اینکه بلوک کنده‌شده یونجه (Hay Bale) باشد
             if (!state.is(Blocks.HAY_BLOCK)) {
                 return;
             }
 
-            // ۳. اگر بازیکن دکمه Shift را نگه دارد، فقط همان یک بلوک عادی کنده می‌شود
-            if (player.isShiftKeyDown()) {
+            // اگر بازیکن دکمه Shift را نگه دارد، فقط همان یک بلوک عادی کنده می‌شود
+            if (serverPlayer.isShiftKeyDown()) {
                 return;
             }
 
-            // ۴. بررسی اینکه بازیکن هر نوع «هو» (Hoe) در دست اصلی داشته باشد
-            ItemStack heldTool = player.getMainHandItem();
+            // بررسی اینکه بازیکن هر نوع «هو» (Hoe) در دست اصلی داشته باشد
+            ItemStack heldTool = serverPlayer.getMainHandItem();
             if (!heldTool.is(ItemTags.HOES)) {
                 return;
             }
 
-            // ۵. شروع برداشت زنجیره‌ای تمام یونجه‌های متصل
-            harvestConnectedHay(level, player, pos, heldTool);
+            ACTIVE_HARVESTERS.add(playerId);
+            try {
+                harvestConnectedHay(level, serverPlayer, pos, heldTool);
+            } finally {
+                ACTIVE_HARVESTERS.remove(playerId);
+            }
+        });
+
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            ACTIVE_HARVESTERS.remove(handler.player.getUUID());
         });
     }
 
-    private static void harvestConnectedHay(Level level, Player player, BlockPos startPos, ItemStack tool) {
+    private static void harvestConnectedHay(Level level, ServerPlayer player, BlockPos startPos, ItemStack tool) {
         Queue<BlockPos> queue = new ArrayDeque<>();
         Set<BlockPos> visited = new HashSet<>();
 
@@ -64,7 +106,6 @@ public class ExampleMod implements ModInitializer {
         int brokenCount = 0;
 
         while (!queue.isEmpty() && brokenCount < MAX_HARVEST_BLOCKS) {
-            // اگر در حالت Survival دوام هو تمام شد و شکست، عملیات متوقف شود
             if (!player.isCreative() && (tool.isEmpty() || !tool.is(ItemTags.HOES))) {
                 break;
             }
@@ -76,20 +117,17 @@ public class ExampleMod implements ModInitializer {
                 continue;
             }
 
-            if (!player.isCreative()) {
-                Block.dropResources(currentState, level, currentPos, level.getBlockEntity(currentPos), player, tool);
-                tool.hurtAndBreak(1, player, EquipmentSlot.MAINHAND);
+            // استفاده از سیستم استاندارد شکستن بلاک بازی (پشتیبانی کامل از دراپ، دوام هو و آمار بازی)
+            boolean broken = player.gameMode.destroyBlock(currentPos);
+            if (broken) {
+                level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, currentPos, Block.getId(currentState));
+                brokenCount++;
+                enqueueAdjacentHay(level, player, currentPos, queue, visited);
             }
-
-            level.removeBlock(currentPos, false);
-            level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, currentPos, Block.getId(currentState));
-
-            brokenCount++;
-            enqueueAdjacentHay(level, player, currentPos, queue, visited);
         }
     }
 
-    private static void enqueueAdjacentHay(Level level, Player player, BlockPos center, Queue<BlockPos> queue, Set<BlockPos> visited) {
+    private static void enqueueAdjacentHay(Level level, ServerPlayer player, BlockPos center, Queue<BlockPos> queue, Set<BlockPos> visited) {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
