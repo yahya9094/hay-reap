@@ -33,7 +33,7 @@ import java.util.UUID;
 /**
  * ماد Hay Reap - برداشت زنجیره‌ای تمام بلوک‌های یونجه (Hay Bale) متصل به هم با هر نوع هو (نسخه 26.3 فابریک)
  */
-public class ExampleMod implements ModInitializer {
+public class hayreapmod implements ModInitializer {
 
     private static final int MAX_HARVEST_BLOCKS = 128;
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("hayreap.properties");
